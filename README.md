@@ -5,20 +5,30 @@
 ![Windows](https://img.shields.io/badge/windows-10%20%7C%2011-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A small network monitor for a Windows desktop. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 380 lines of Rust in one file, plus tests.
+A small network monitor for a Windows desktop. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 530 lines of Rust in one file, plus tests.
 
 It's the Windows partner to [secstatus](https://github.com/a0merr/secstatus), which does this job on Linux.
 
 ```
 > cargo run -- watch
 Watching. Press Ctrl+C to stop.
-NEW  powershell.exe 22 to 203.0.113.9
+NEW  chrome.exe [NotSigned: c:\users\me\downloads\chrome.exe] 443 to 203.0.113.9
 NEW  System IN 445 from 192.168.1.20
 ```
 
 *(Example values.)*
 
-The first line is a program reaching out. The second, marked `IN`, is another device connecting to this PC.
+The first line is a program reaching out: it calls itself Chrome, but Google didn't sign it. The second, marked `IN`, is another device connecting to this PC.
+
+The part in `[ ]` says who made the program:
+
+| Shows | Means |
+|---|---|
+| `[Google LLC]` | a valid signature, and whose it is |
+| `[NotSigned: c:\...]` | no signature, so it goes by the file's location |
+| `[HashMismatch: c:\...]` | the file was changed after it was signed. Look into this one |
+| `[hidden]` | Windows won't say, which is normal for its own services |
+| `[gone]` | it finished before netwatch could look |
 
 ## Install
 
@@ -32,6 +42,8 @@ cargo run -- watch      # check every 2 seconds
 ```
 
 Read the list from a plain `cargo run` before you `learn`: anything already connected gets trusted.
+
+**Coming from 0.1?** The lists now include the signer, so old entries no longer match. Move `baseline.txt` away and `learn` again.
 
 ## Commands
 
@@ -75,16 +87,19 @@ An alarm that fails quietly is worse than none, so:
 
 ## Why it works this way
 
-- **It compares program and port, not address.** One browser can talk to many addresses, and they change all the time. `chrome.exe 443` stays the same.
+- **It compares program, signer and port, not address.** One browser can talk to many addresses, and they change all the time. `chrome.exe [Google LLC] 443` stays the same.
+- **It goes by signer, not file location, when it can.** Many apps move to a new folder with every update, which would set off a false alarm each time.
 - **It separates incoming from outgoing.** On an incoming connection, the other side's port is random, so saving it would set off a false alarm every time. netwatch checks which ports the PC is listening on, and records the local port and who connected instead.
-- **It names the service behind `svchost.exe`.** Many Windows services run under that one name, and malware likes to borrow it. `svchost.exe (BITS) 80` can be approved without trusting the rest. One with no service behind it shows as `(no service)`, which is worth a look.
+- **It names the service behind `svchost.exe`.** Many Windows services run under that one name, and malware likes to borrow it. `svchost.exe (BITS) [hidden] 80` can be approved without trusting the rest. One with no service behind it shows as `(no service)`, which is worth a look.
 - **It keeps a waiting list.** Many connections last a second or two. By the time you look, there's nothing left to `learn`, so each one is saved until you approve or clear it.
 
 ## What it won't catch
 
-- **It trusts names, not files.** Malware that calls itself `chrome.exe` looks like Chrome.
+- **What a trusted program is told to do.** Once `python.exe` is normal, so is every Python script.
+- **Fakes of hidden programs.** For services marked `[hidden]`, there's only the name to go by. A copy that you run yourself normally shows its file, so it won't match.
+- **Changes in memory.** It checks the file on disk, not the running program.
 - **Services that share one `svchost.exe`.** netwatch lists them all, but can't tell which one connected.
-- The name of a program that finishes in a split second. It shows as `unknown`.
+- The name or signer of a program that finishes in a split second. It shows as `unknown` or `[gone]`.
 - Connections that open and close between two checks.
 - UDP, which includes the QUIC traffic that browsers use.
 - Anything that was already connected when you ran `learn`.
@@ -96,11 +111,10 @@ An alarm that fails quietly is worse than none, so:
 cargo test
 ```
 
-They run on sample `tasklist` and `netstat` text, so they don't depend on what your PC is doing. GitHub runs them on Windows after every push.
+Most run on sample `tasklist` and `netstat` text, so they don't depend on what your PC is doing. Two ask Windows about files that don't change. GitHub runs them all on Windows after every push.
 
 ## Next
 
-- Check the program's path and signature, not only its name
 - Ask Windows for connections directly, instead of reading `tasklist` and `netstat`
 
 MIT license.
