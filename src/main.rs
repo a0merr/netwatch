@@ -5,6 +5,9 @@ use std::thread::sleep;
 use std::time::Duration;
 use std::{env, fs};
 
+const NORMAL: &str = "baseline.txt"; // things you said are fine
+const PENDING: &str = "pending.txt"; // things waiting for you to decide
+
 // Run a command and give back what it printed.
 fn run(program: &str, args: &[&str]) -> String {
     let output = Command::new(program)
@@ -12,6 +15,18 @@ fn run(program: &str, args: &[&str]) -> String {
         .output()
         .expect("could not run the command");
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+// Read a saved list (empty if there's no file yet).
+fn load(path: &str) -> BTreeSet<String> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    text.lines().map(String::from).collect()
+}
+
+// Save a list, one item per line.
+fn save(path: &str, items: &BTreeSet<String>) {
+    let list: Vec<&str> = items.iter().map(String::as_str).collect();
+    fs::write(path, list.join("\n")).expect("could not save");
 }
 
 // Send one status update to Agent HQ.
@@ -99,19 +114,17 @@ fn snapshot() -> BTreeMap<String, String> {
 }
 
 fn main() {
-    // What we already said is normal (empty if there's no file yet)
-    let saved = fs::read_to_string("baseline.txt").unwrap_or_default();
-    let mut known: BTreeSet<String> = saved.lines().map(String::from).collect();
+    let mut known = load(NORMAL);
 
-    // The word after "cargo run --", if there is one
+    // The words after "cargo run --", if there are any
     let mode = env::args().nth(1).unwrap_or_default();
+    let word = env::args().nth(2).unwrap_or_default().to_lowercase();
 
     match mode.as_str() {
         "learn" => {
             known.extend(snapshot().into_keys());
-            let list: Vec<String> = known.into_iter().collect();
-            fs::write("baseline.txt", list.join("\n")).expect("could not save");
-            println!("Saved {} entries as normal.", list.len());
+            save(NORMAL, &known);
+            println!("Saved {} entries as normal.", known.len());
         }
         "watch" => {
             println!("Watching. Press Ctrl+C to stop.");
@@ -127,9 +140,39 @@ fn main() {
                 }
                 if !found.is_empty() {
                     tell_hq("needs_approval", &format!("New: {}", found.join(", ")));
+                    let mut pending = load(PENDING);
+                    pending.extend(found);
+                    save(PENDING, &pending);
                 }
                 sleep(Duration::from_secs(2));
             }
+        }
+        "pending" => {
+            for line in load(PENDING) {
+                println!("{line}");
+            }
+            println!("End of list.");
+        }
+        "approve" | "clear" => {
+            if word.is_empty() {
+                println!("Say which one, like: {mode} onedrive");
+                return;
+            }
+            // Split the list in two: lines that contain the word, and the rest
+            let (picked, rest): (BTreeSet<String>, BTreeSet<String>) = load(PENDING)
+                .into_iter()
+                .partition(|line| line.to_lowercase().contains(&word));
+            for line in &picked {
+                // "chrome.exe 443 to 1.2.3.4" is saved as "chrome.exe 443"
+                let short = line.rsplit_once(" to ").map_or(line.as_str(), |(s, _)| s);
+                if mode == "approve" {
+                    known.insert(short.to_string());
+                }
+                println!("{mode}: {short}");
+            }
+            save(NORMAL, &known);
+            save(PENDING, &rest);
+            println!("{} picked, {} still waiting.", picked.len(), rest.len());
         }
         _ => {
             for (short, line) in snapshot() {
