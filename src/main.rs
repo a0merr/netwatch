@@ -63,13 +63,17 @@ fn tell_hq(status: &str, message: &str) {
     }
 }
 
-// Give back everything connected right now, as short name -> full line:
-//   "chrome.exe 443" -> "chrome.exe 443 to 142.250.72.14"
-//   "System IN 445 from 192.168.1.20" -> the same text
+// Give back everything connected right now (see parse for the shape).
 fn snapshot() -> BTreeMap<String, String> {
     let tasks = run("tasklist", &["/fo", "csv", "/nh"]);
     let net = run("netstat", &["-ano"]);
+    parse(&tasks, &net)
+}
 
+// Read the text from tasklist and netstat, as short name -> full line:
+//   "chrome.exe 443" -> "chrome.exe 443 to 142.250.72.14"
+//   "System IN 445 from 192.168.1.20" -> the same text
+fn parse(tasks: &str, net: &str) -> BTreeMap<String, String> {
     // Process ID -> program name
     let mut names = HashMap::new();
     for line in tasks.lines() {
@@ -118,6 +122,11 @@ fn snapshot() -> BTreeMap<String, String> {
         }
     }
     now
+}
+
+// Turn a full line back into its short name, the part we compare.
+fn short_name(line: &str) -> &str {
+    line.rsplit_once(" to ").map_or(line, |(short, _)| short)
 }
 
 fn main() {
@@ -172,8 +181,7 @@ fn main() {
                 .into_iter()
                 .partition(|line| line.to_lowercase().contains(&word));
             for line in &picked {
-                // "chrome.exe 443 to 1.2.3.4" is saved as "chrome.exe 443"
-                let short = line.rsplit_once(" to ").map_or(line.as_str(), |(s, _)| s);
+                let short = short_name(line);
                 if mode == "approve" {
                     known.insert(short.to_string());
                 }
@@ -190,6 +198,71 @@ fn main() {
                 }
             }
             println!("Check finished.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Shaped like the real output, with made-up programs and addresses
+    const TASKS: &str = r#"
+"System","4","Services","0","148 K"
+"chrome.exe","4321","Console","1","312,004 K"
+"#;
+
+    const NET: &str = "
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:445            0.0.0.0:0              LISTENING       4
+  TCP    192.168.1.5:50111      203.0.113.9:443        ESTABLISHED     4321
+  TCP    192.168.1.5:445        192.168.1.20:34006     ESTABLISHED     4
+  TCP    [2001:db8::5]:50112    [2001:db8::9]:8443     ESTABLISHED     4321
+  TCP    127.0.0.1:50113        127.0.0.1:8000         ESTABLISHED     4321
+  TCP    192.168.1.5:50114      203.0.113.9:80         TIME_WAIT       0
+  UDP    0.0.0.0:5353           *:*                                    4321
+";
+
+    #[test]
+    fn outgoing_is_saved_by_port_not_address() {
+        let now = parse(TASKS, NET);
+        assert_eq!(now["chrome.exe 443"], "chrome.exe 443 to 203.0.113.9");
+    }
+
+    #[test]
+    fn incoming_shows_our_port_and_who_connected() {
+        let now = parse(TASKS, NET);
+        assert!(now.contains_key("System IN 445 from 192.168.1.20"));
+    }
+
+    #[test]
+    fn incoming_ignores_the_other_sides_random_port() {
+        let later = NET.replace("34006", "51877");
+        assert_eq!(parse(TASKS, NET), parse(TASKS, &later));
+    }
+
+    #[test]
+    fn ipv6_addresses_work() {
+        let now = parse(TASKS, NET);
+        assert_eq!(now["chrome.exe 8443"], "chrome.exe 8443 to [2001:db8::9]");
+    }
+
+    #[test]
+    fn skips_this_pc_closed_connections_and_udp() {
+        // Only the three real connections above should be left
+        assert_eq!(parse(TASKS, NET).len(), 3);
+    }
+
+    #[test]
+    fn a_program_we_cannot_name_is_still_reported() {
+        let now = parse("", NET);
+        assert!(now.contains_key("unknown 443"));
+    }
+
+    #[test]
+    fn approving_a_line_saves_the_name_we_compare() {
+        for (short, line) in parse(TASKS, NET) {
+            assert_eq!(short_name(&line), short);
         }
     }
 }

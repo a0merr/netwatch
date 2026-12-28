@@ -1,10 +1,11 @@
 # netwatch
 
+[![CI](https://github.com/a0merr/netwatch/actions/workflows/ci.yml/badge.svg)](https://github.com/a0merr/netwatch/actions/workflows/ci.yml)
 ![Rust](https://img.shields.io/badge/rust-1.88+-orange)
 ![Windows](https://img.shields.io/badge/windows-10%20%7C%2011-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A small network monitor for a Windows desktop. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 200 lines of Rust in one file.
+A small network monitor for a Windows desktop. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 200 lines of Rust in one file, plus tests.
 
 It's the Windows partner to [secstatus](https://github.com/a0merr/secstatus), which does this job on Linux.
 
@@ -78,11 +79,18 @@ If `HQ_URL` and `HQ_TOKEN` are set, `watch` also sends each new item to [Agent H
 - Anything that was already connected when you ran `learn`.
 - Any program running as you can stop it or edit its lists. It's an alarm for one desktop, not an EDR.
 
+## Tests
+
+```powershell
+cargo test
+```
+
+They run on sample `tasklist` and `netstat` text, so they don't depend on what your PC is doing. GitHub runs them on Windows after every push.
+
 ## Next
 
 - Name the Windows service behind each `svchost.exe` line
 - Check the program's path and signature, not only its name
 - Ask Windows for connections directly, instead of reading `tasklist` and `netstat`
-- Tests that run on saved sample output
 
 MIT license.
