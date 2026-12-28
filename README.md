@@ -68,12 +68,14 @@ If `HQ_URL` and `HQ_TOKEN` are set, `watch` also sends each new item to [Agent H
 
 - **It compares program and port, not address.** One browser can talk to many addresses, and they change all the time. `chrome.exe 443` stays the same.
 - **It separates incoming from outgoing.** On an incoming connection, the other side's port is random, so saving it would set off a false alarm every time. netwatch checks which ports the PC is listening on, and records the local port and who connected instead.
+- **It names the service behind `svchost.exe`.** Many Windows services run under that one name, and malware likes to borrow it. `svchost.exe (BITS) 80` can be approved without trusting the rest. One with no service behind it shows as `(no service)`, which is worth a look.
 - **It keeps a waiting list.** Many connections last a second or two. By the time you look, there's nothing left to `learn`, so each one is saved until you approve or clear it.
 
 ## What it won't catch
 
 - **It trusts names, not files.** Malware that calls itself `chrome.exe` looks like Chrome.
-- **`svchost.exe` is many things at once.** Approving it on a port approves every Windows service that shares the name.
+- **Services that share one `svchost.exe`.** netwatch lists them all, but can't tell which one connected.
+- The name of a program that finishes in a split second. It shows as `unknown`.
 - Connections that open and close between two checks.
 - UDP, which includes the QUIC traffic that browsers use.
 - Anything that was already connected when you ran `learn`.
@@ -89,7 +91,6 @@ They run on sample `tasklist` and `netstat` text, so they don't depend on what y
 
 ## Next
 
-- Name the Windows service behind each `svchost.exe` line
 - Check the program's path and signature, not only its name
 - Ask Windows for connections directly, instead of reading `tasklist` and `netstat`
 

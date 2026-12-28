@@ -72,20 +72,40 @@ fn tell_hq(status: &str, message: &str) {
 
 // Give back everything connected right now (see parse for the shape).
 fn snapshot() -> BTreeMap<String, String> {
-    let tasks = run("tasklist", &["/fo", "csv", "/nh"]);
+    let list_programs = || run("tasklist", &["/svc", "/fo", "csv", "/nh"]);
+    let mut tasks = list_programs();
     let net = run("netstat", &["-ano"]);
+
+    // A program can start between those two commands. If one has no name, look again.
+    if parse(&tasks, &net)
+        .keys()
+        .any(|k| k.starts_with("unknown "))
+    {
+        tasks += &list_programs();
+    }
     parse(&tasks, &net)
 }
 
 // Read the text from tasklist and netstat, as short name -> full line:
 //   "chrome.exe 443" -> "chrome.exe 443 to 142.250.72.14"
+//   "svchost.exe (BITS) 80" -> "svchost.exe (BITS) 80 to 142.250.72.14"
 //   "System IN 445 from 192.168.1.20" -> the same text
 fn parse(tasks: &str, net: &str) -> BTreeMap<String, String> {
     // Process ID -> program name
     let mut names = HashMap::new();
     for line in tasks.lines() {
-        let mut cols = line.trim_matches('"').split("\",\"");
-        if let (Some(name), Some(pid)) = (cols.next(), cols.next()) {
+        let cols: Vec<&str> = line.trim_matches('"').split("\",\"").collect();
+        if let [name, pid, services] = cols[..] {
+            // Many Windows services share the name svchost.exe, so add which one.
+            // One with no service is worth a look: malware likes to borrow the name.
+            let name = match (name, services) {
+                ("svchost.exe", "N/A") => "svchost.exe (no service)".to_string(),
+                ("svchost.exe", _) => {
+                    let list: Vec<&str> = services.split(',').map(base_name).collect();
+                    format!("svchost.exe ({})", list.join(","))
+                }
+                _ => name.to_string(),
+            };
             names.insert(pid, name);
         }
     }
@@ -117,7 +137,7 @@ fn parse(tasks: &str, net: &str) -> BTreeMap<String, String> {
                 continue;
             };
 
-            let name = names.get(pid).copied().unwrap_or("unknown");
+            let name = names.get(pid).map_or("unknown", String::as_str);
             if listening.contains(my_port) {
                 let line = format!("{name} IN {my_port} from {their_ip}");
                 now.insert(line.clone(), line);
@@ -129,6 +149,14 @@ fn parse(tasks: &str, net: &str) -> BTreeMap<String, String> {
         }
     }
     now
+}
+
+// Some services get a new code at every sign-in: "CDPUserSvc_5a3b2" -> "CDPUserSvc".
+fn base_name(service: &str) -> &str {
+    match service.rsplit_once('_') {
+        Some((base, code)) if code.chars().all(|c| c.is_ascii_hexdigit()) => base,
+        _ => service,
+    }
 }
 
 // Turn a full line back into its short name, the part we compare.
@@ -215,8 +243,12 @@ mod tests {
 
     // Shaped like the real output, with made-up programs and addresses
     const TASKS: &str = r#"
-"System","4","Services","0","148 K"
-"chrome.exe","4321","Console","1","312,004 K"
+"System","4","N/A"
+"chrome.exe","4321","N/A"
+"svchost.exe","1200","BITS"
+"svchost.exe","1210","CDPUserSvc_5a3b2,Net_Helper"
+"svchost.exe","1220","N/A"
+"spoolsv.exe","1300","Spooler"
 "#;
 
     const NET: &str = "
@@ -264,6 +296,39 @@ mod tests {
     fn a_program_we_cannot_name_is_still_reported() {
         let now = parse("", NET);
         assert!(now.contains_key("unknown 443"));
+    }
+
+    #[test]
+    fn svchost_says_which_service_it_is() {
+        let net = "TCP 192.168.1.5:50115 203.0.113.9:80 ESTABLISHED 1200";
+        assert!(parse(TASKS, net).contains_key("svchost.exe (BITS) 80"));
+    }
+
+    #[test]
+    fn the_code_added_at_each_sign_in_is_dropped() {
+        let net = "TCP 192.168.1.5:50115 203.0.113.9:443 ESTABLISHED 1210";
+        assert!(parse(TASKS, net).contains_key("svchost.exe (CDPUserSvc,Net_Helper) 443"));
+    }
+
+    #[test]
+    fn svchost_with_no_service_stands_out() {
+        let net = "TCP 192.168.1.5:50115 203.0.113.9:443 ESTABLISHED 1220";
+        assert!(parse(TASKS, net).contains_key("svchost.exe (no service) 443"));
+    }
+
+    #[test]
+    fn other_services_keep_their_plain_name() {
+        let net = "TCP 192.168.1.5:50116 192.168.1.30:80 ESTABLISHED 1300";
+        assert!(parse(TASKS, net).contains_key("spoolsv.exe 80"));
+    }
+
+    #[test]
+    fn a_second_look_can_name_a_new_program() {
+        let net = "TCP 192.168.1.5:50117 203.0.113.9:443 ESTABLISHED 5000";
+        assert!(parse(TASKS, net).contains_key("unknown 443"));
+
+        let both = format!("{TASKS}\"curl.exe\",\"5000\",\"N/A\"\r\n");
+        assert!(parse(&both, net).contains_key("curl.exe 443"));
     }
 
     #[test]
