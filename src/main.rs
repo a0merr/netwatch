@@ -9,6 +9,7 @@ use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
 use std::{env, fs};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const NORMAL: &str = "baseline.txt"; // things you said are fine
 const PENDING: &str = "pending.txt"; // things waiting for you to decide
@@ -42,8 +43,14 @@ fn tell_hq(status: &str, message: &str) {
         println!("(Agent HQ: HQ_URL or HQ_TOKEN isn't set)");
         return;
     };
+    // Use the encryption and trusted certificates built into Windows
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(8)))
+        .tls_config(tls)
         .build()
         .into();
     let result = agent
