@@ -5,7 +5,7 @@
 ![Windows](https://img.shields.io/badge/windows-10%20%7C%2011-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A small network monitor for a Windows desktop. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 200 lines of Rust in one file, plus tests.
+A small network monitor for a Windows desktop. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 380 lines of Rust in one file, plus tests.
 
 It's the Windows partner to [secstatus](https://github.com/a0merr/secstatus), which does this job on Linux.
 
@@ -42,7 +42,9 @@ Read the list from a plain `cargo run` before you `learn`: anything already conn
 | `cargo run -- watch` | keep checking, and report each new thing once |
 | `cargo run -- pending` | show what's waiting for a decision |
 | `cargo run -- approve onedrive` | trust the waiting items whose line contains that word |
-| `cargo run -- clear powershell` | drop them from the list without trusting them |
+| `cargo run -- clear powershell` | drop them without trusting them: you're told again next time they connect |
+
+You can `approve` and `clear` while `watch` is running. It re-reads the lists at every check.
 
 The lists are two text files in the project folder, `baseline.txt` and `pending.txt`. Git ignores both, because they show what runs on your PC.
 
@@ -63,6 +65,13 @@ Start-ScheduledTask -TaskName "Netwatch"
 ## Alerts (optional)
 
 If `HQ_URL` and `HQ_TOKEN` are set, `watch` also sends each new item to [Agent HQ](https://github.com/a0merr/agent-hq-public), which passes it on to Discord or your phone. The token is read from the environment and never saved in the code. Without them, netwatch still works and keeps its waiting list.
+
+An alarm that fails quietly is worse than none, so:
+
+- **If Agent HQ can't be reached,** the alert is sent again every minute until it gets through.
+- **If a check fails,** netwatch tries again 2 seconds later. After 5 failures in a row, its desk shows the error.
+- **If netwatch stops,** Agent HQ notices. It reports every 10 minutes and says when the next report is due, so a missing one gets flagged, usually within an hour.
+- **Once you've decided on everything,** its desk goes back to "Watching".
 
 ## Why it works this way
 
