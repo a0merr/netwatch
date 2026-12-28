@@ -1,3 +1,4 @@
+use chrono::Local;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::process::Command;
@@ -139,7 +140,9 @@ fn main() {
                     }
                 }
                 if !found.is_empty() {
-                    tell_hq("needs_approval", &format!("New: {}", found.join(", ")));
+                    // The time keeps every alert different, so none are skipped
+                    let time = Local::now().format("%-I:%M %p");
+                    tell_hq("needs_approval", &format!("{time}: {}", found.join(", ")));
                     let mut pending = load(PENDING);
                     pending.extend(found);
                     save(PENDING, &pending);
