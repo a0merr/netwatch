@@ -1,6 +1,10 @@
+// The --release version runs with no window. "cargo run" still prints as usual.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use chrono::Local;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
@@ -8,11 +12,13 @@ use std::{env, fs};
 
 const NORMAL: &str = "baseline.txt"; // things you said are fine
 const PENDING: &str = "pending.txt"; // things waiting for you to decide
+const NO_WINDOW: u32 = 0x0800_0000; // Windows' code for "don't open a window"
 
 // Run a command and give back what it printed.
 fn run(program: &str, args: &[&str]) -> String {
     let output = Command::new(program)
         .args(args)
+        .creation_flags(NO_WINDOW)
         .output()
         .expect("could not run the command");
     String::from_utf8_lossy(&output.stdout).into_owned()
