@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Error, ErrorKind, Result};
 use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
 
 pub const DESK: &str = "Netwatch (Linux)"; // our name in Agent HQ. Same name = same desk as Windows
 
@@ -162,19 +163,69 @@ fn socket_number(link: &str) -> Option<u64> {
 }
 
 fn program(pid: u32) -> String {
-    match fs::read_link(format!("/proc/{pid}/exe")) {
-        Ok(path) => name_and_path(&path.to_string_lossy()),
-        Err(_) => "unknown [gone]".to_string(),
+    let Ok(path) = fs::read_link(format!("/proc/{pid}/exe")) else {
+        return "unknown [gone]".to_string();
+    };
+    // Every Python script runs as the same program, so say which script it is.
+    // shortcut: only Python for now. Do the same for node or bash when they show up in alerts.
+    let is_python = path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("python"));
+    let script = is_python.then(|| {
+        let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let folder = fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_default();
+        python_script(&String::from_utf8_lossy(&line), &folder)
+    });
+    name_and_path(&path.to_string_lossy(), script.as_deref())
+}
+
+// Which script is this Python running? "line" is the command that started it, with a zero byte
+// after each word, and "folder" is where it's running:
+//   python3 -u backup.py --fast  -> "/home/me/backup.py"
+//   python3 -m ulauncher start   -> "-m ulauncher"
+//   python3 -c "print(1)"        -> "-c"
+// The rest of the command stays out of our lists, because it can hold passwords.
+// A program can rewrite this line, so it's a good label but not proof like the path in [ ].
+fn python_script(line: &str, folder: &Path) -> String {
+    let mut words = line.split_terminator('\0').skip(1); // skip "python3" itself
+    while let Some(word) = words.next() {
+        if word == "--check-hash-based-pycs" {
+            words.next(); // the one long option with a value after it
+            continue;
+        }
+        let Some(letters) = word.strip_prefix('-') else {
+            // Not an option, so it's the script. "components" tidies up "./backup.py"
+            let path: PathBuf = folder.join(word).components().collect();
+            return path.to_string_lossy().into_owned();
+        };
+        // Options can share a dash: "-um backup" means "-u -m backup". These four take a value,
+        // either right after the letter or as the next word.
+        if let Some(at) = letters.find(['c', 'm', 'W', 'X']) {
+            let (option, value) = letters[at..].split_at(1);
+            let value = if value.is_empty() {
+                words.next().unwrap_or_default()
+            } else {
+                value
+            };
+            match option {
+                "c" => return "-c".to_string(),
+                "m" => return format!("-m {value}"),
+                _ => {} // -W and -X are settings, so keep looking
+            }
+        }
     }
+    "no script".to_string()
 }
 
 // "/usr/bin/curl" -> "curl [/usr/bin/curl]"
+// "/usr/bin/python3.14" -> "python3.14 (/opt/backup.py) [/usr/bin/python3.14]"
 // A program can rename itself while it runs, but it can't change where its file is. So a fake
 // curl in /tmp shows up as "curl [/tmp/curl]".
-fn name_and_path(path: &str) -> String {
+fn name_and_path(path: &str, script: Option<&str>) -> String {
     // File names can contain a line break here, and our lists have one item per line. Left in,
     // it could slip a second, made-up item onto the list.
-    let path = path.replace(char::is_control, "?");
+    let clean = |text: &str| text.replace(char::is_control, "?");
+    let path = clean(path);
 
     // Snaps move to a new numbered folder with every update: /snap/firefox/5678/usr/...
     let mut parts: Vec<&str> = path.split('/').collect();
@@ -187,7 +238,10 @@ fn name_and_path(path: &str) -> String {
     // to hide, so it stays in the [ ].
     let file = path.trim_end_matches(" (deleted)");
     let name = file.rsplit('/').next().unwrap_or(file);
-    format!("{name} [{path}]")
+    match script {
+        Some(script) => format!("{name} ({}) [{path}]", clean(script)),
+        None => format!("{name} [{path}]"),
+    }
 }
 
 // Turn the sockets into the same lines the Windows half makes.
@@ -238,8 +292,8 @@ mod tests {
 
     fn read(text: &str) -> BTreeMap<String, String> {
         let programs = HashMap::from([
-            (101, name_and_path("/usr/bin/curl")),
-            (102, name_and_path("/usr/sbin/sshd")),
+            (101, name_and_path("/usr/bin/curl", None)),
+            (102, name_and_path("/usr/sbin/sshd", None)),
         ]);
         describe(&parse(text).unwrap(), &programs)
     }
@@ -285,26 +339,54 @@ mod tests {
 
     #[test]
     fn the_path_tells_a_fake_from_the_real_one() {
-        assert_eq!(name_and_path("/usr/bin/curl"), "curl [/usr/bin/curl]");
-        assert_eq!(name_and_path("/tmp/curl"), "curl [/tmp/curl]");
+        assert_eq!(name_and_path("/usr/bin/curl", None), "curl [/usr/bin/curl]");
+        assert_eq!(name_and_path("/tmp/curl", None), "curl [/tmp/curl]");
         assert_eq!(
-            name_and_path("/tmp/curl (deleted)"),
+            name_and_path("/tmp/curl (deleted)", None),
             "curl [/tmp/curl (deleted)]"
         );
     }
 
     #[test]
     fn a_snap_keeps_its_name_after_an_update() {
-        let old = name_and_path("/snap/firefox/5678/usr/lib/firefox/firefox");
-        let new = name_and_path("/snap/firefox/5701/usr/lib/firefox/firefox");
+        let old = name_and_path("/snap/firefox/5678/usr/lib/firefox/firefox", None);
+        let new = name_and_path("/snap/firefox/5701/usr/lib/firefox/firefox", None);
         assert_eq!(old, new);
         // Only the real /snap folder: anyone can make one in /tmp
-        assert!(name_and_path("/tmp/snap/firefox/5678/firefox").contains("5678"));
+        assert!(name_and_path("/tmp/snap/firefox/5678/firefox", None).contains("5678"));
     }
 
     #[test]
     fn a_file_name_cannot_add_a_line_to_our_lists() {
-        assert_eq!(name_and_path("/tmp/a\nb"), "a?b [/tmp/a?b]");
+        assert_eq!(name_and_path("/tmp/a\nb", None), "a?b [/tmp/a?b]");
+    }
+
+    #[test]
+    fn python_says_which_script_it_runs() {
+        let read = |line: &str| python_script(&line.replace(' ', "\0"), Path::new("/home/me"));
+        assert_eq!(read("python3 /opt/backup.py --fast"), "/opt/backup.py");
+        assert_eq!(read("python3 -u ./backup.py"), "/home/me/backup.py");
+        assert_eq!(read("python3 -m ulauncher start"), "-m ulauncher");
+        assert_eq!(read("python3 -um ulauncher"), "-m ulauncher");
+        assert_eq!(read("python3 -c print(1)"), "-c");
+        assert_eq!(read("python3"), "no script");
+        // The value after an option isn't the script
+        assert_eq!(read("python3 -W ignore -Xdev a.py"), "/home/me/a.py");
+        assert_eq!(
+            read("python3 --check-hash-based-pycs always a.py"),
+            "/home/me/a.py"
+        );
+    }
+
+    #[test]
+    fn approving_one_script_does_not_trust_the_others() {
+        let python = |script| name_and_path("/usr/bin/python3.14", Some(script));
+        assert_eq!(
+            python("/opt/backup.py"),
+            "python3.14 (/opt/backup.py) [/usr/bin/python3.14]"
+        );
+        assert_ne!(python("/opt/backup.py"), python("/tmp/backup.py"));
+        assert!(!python("/tmp/a\nb.py").contains('\n'));
     }
 
     // This one asks the real Linux, about this test itself
@@ -320,7 +402,10 @@ mod tests {
 
         let found = find_programs(&BTreeSet::from([ours.number])).unwrap();
         let me = env::current_exe().unwrap();
-        assert_eq!(found[&ours.number], name_and_path(me.to_str().unwrap()));
+        assert_eq!(
+            found[&ours.number],
+            name_and_path(me.to_str().unwrap(), None)
+        );
         assert_eq!(program(process::id()), found[&ours.number]);
     }
 }
