@@ -1,0 +1,23 @@
+[Unit]
+Description=netwatch: alert when a new program uses the network
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/netwatch watch
+# Optional, for Agent HQ alerts: HQ_URL=... and HQ_TOKEN=... (keep it readable by root only)
+EnvironmentFile=-/etc/netwatch.env
+# The lists live here
+StateDirectory=netwatch
+WorkingDirectory=/var/lib/netwatch
+Restart=always
+RestartSec=10
+
+# It runs as root to see every program, but these two rights are all it needs for that
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
