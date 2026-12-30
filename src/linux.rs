@@ -344,6 +344,10 @@ mod tests {
         assert_eq!(read("python3 -um ulauncher"), "-m ulauncher");
         assert_eq!(read("python3 -c print(1)"), "-c");
         assert_eq!(read("python3"), "no script");
+        assert_eq!(
+            read("python3 start.py log.txt /opt/b.py"),
+            "/home/me/start.py > /opt/b.py"
+        );
         // The value after an option isn't the script
         assert_eq!(read("python3 -W ignore -Xdev a.py"), "/home/me/a.py");
         assert_eq!(

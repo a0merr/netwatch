@@ -521,6 +521,12 @@ mod tests {
         assert_eq!(read("python -u -m http.server 80"), "-m http.server");
         assert_eq!(read(r#"python -c "print(1)""#), "-c");
         assert_eq!(read("python"), "no script");
+        // A launcher is named together with what it starts, so trusting one doesn't trust the rest
+        assert_eq!(
+            read(r"python C:\hq\start.py C:\hq\log.txt C:\hq\Money.py --every 5"),
+            r"c:\hq\start.py > c:\hq\money.py"
+        );
+        assert_eq!(read("python a.py --config=b.py"), "a.py");
         let hidden = script(r"C:\Python312\pythonw.exe", r"pythonw bot.py").unwrap();
         assert_eq!(hidden, "bot.py");
     }

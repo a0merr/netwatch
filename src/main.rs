@@ -123,6 +123,7 @@ fn short_name(line: &str) -> &str {
 
 // Which script is this Python running? "words" is the command that started it, after "python":
 //   -u backup.py --fast  -> "backup.py"
+//   start.py backup.py   -> "start.py > backup.py"
 //   -m ulauncher start   -> "-m ulauncher"
 //   -c "print(1)"        -> "-c"
 // The rest of the command stays out of our lists, because it can hold passwords.
@@ -138,7 +139,13 @@ fn python_script<'a>(
             continue;
         }
         let Some(letters) = word.strip_prefix('-') else {
-            return full(word); // not an option, so it's the script
+            // Not an option, so it's the script. If it was given another script, that's probably
+            // the one doing the work, so name both.
+            let is_script = |word: &&str| !word.starts_with('-') && word.ends_with(".py");
+            return match words.find(is_script) {
+                Some(other) => format!("{} > {}", full(word), full(other)),
+                None => full(word),
+            };
         };
         // Options can share a dash: "-um backup" means "-u -m backup". These four take a value,
         // either right after the letter or as the next word.
