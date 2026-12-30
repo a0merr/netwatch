@@ -1,0 +1,3 @@
+# A Linux script with Windows line endings will not run
+*.sh text eol=lf
+netwatch.service text eol=lf
