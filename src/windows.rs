@@ -1,18 +1,20 @@
 // The Windows half of netwatch: who is connected right now, and who signed each program?
 
-use crate::describe_connection;
+use crate::{describe_connection, python_script};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::c_void;
 use std::fs;
 use std::io::{Error, Result};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::ptr;
 use std::time::SystemTime;
 
 pub const DESK: &str = "Netwatch"; // our name in Agent HQ
 
 const NO_WINDOW: u32 = 0x0800_0000; // Windows' code for "don't open a window"
 const ASK_NAME: u32 = 0x1000; // Windows' code for "I only want to ask which program this is"
+const COMMAND_LINE: u32 = 60; // Windows' code for "how was this program started?"
 const ACCESS_DENIED: i32 = 5; // Windows' error when it won't tell you
 
 // PowerShell that checks who signed each file. It gets the files from an environment
@@ -27,7 +29,7 @@ foreach ($file in $env:NETWATCH_FILES -split '\|') {
     [string]$s.Status + '|' + ($signer -replace '[\r\n]', ' ')
 }";
 
-// Three functions that Windows itself provides. Rust can't check code outside Rust,
+// Four functions that Windows itself provides. Rust can't check code outside Rust,
 // so using them takes the word "unsafe".
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -39,6 +41,17 @@ unsafe extern "system" {
         length: *mut u32,
     ) -> i32;
     fn CloseHandle(process: *mut c_void) -> i32;
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryInformationProcess(
+        process: *mut c_void,
+        question: u32,
+        answer: *mut c_void,
+        room: u32,
+        used: *mut u32,
+    ) -> i32;
 }
 
 // Run a command and give back what it printed.
@@ -55,12 +68,14 @@ fn run(command: &mut Command) -> Result<String> {
     Ok(text)
 }
 
-// Ask Windows which file a running program came from.
-fn program_file(pid: u32) -> Result<String> {
+// Ask Windows which file a running program came from, and the command that started it.
+// Both come from one visit, so they're sure to be about the same program.
+fn program(pid: u32) -> Result<(String, String)> {
     let mut text = vec![0u16; 32_768]; // room for the longest path Windows allows
     let mut length = text.len() as u32;
-    // Safe because: we check that we got the process before using it, "length" tells Windows
-    // how much room there is, and we close the process once, when we're done with it.
+    let mut started = vec![0u64; 8_200]; // room for the longest command, 64 KB
+    // Safe because: we check that we got the process before using it, we tell Windows how much
+    // room each answer has, and we close the process once, when we're done with it.
     unsafe {
         let process = OpenProcess(ASK_NAME, 0, pid);
         if process.is_null() {
@@ -68,12 +83,105 @@ fn program_file(pid: u32) -> Result<String> {
         }
         let found = QueryFullProcessImageNameW(process, 0, text.as_mut_ptr(), &mut length);
         let problem = Error::last_os_error();
+        let asked = NtQueryInformationProcess(
+            process,
+            COMMAND_LINE,
+            started.as_mut_ptr().cast(), // "cast" passes it on without saying what's in it
+            size_of_val(&started[..]) as u32,
+            ptr::null_mut(), // we don't need to know how much room it used
+        );
         CloseHandle(process);
         if found == 0 {
             return Err(problem);
         }
+        if asked < 0 {
+            started.fill(0); // it wouldn't say, so make sure we read nothing
+        }
     }
-    Ok(String::from_utf16_lossy(&text[..length as usize]))
+    let file = String::from_utf16_lossy(&text[..length as usize]);
+    Ok((file, command_line(&started).unwrap_or_default()))
+}
+
+// Read Windows' answer about a command line. First comes how many bytes the text has, then the
+// text starts after two pointer-sized pieces (16 bytes on a normal 64-bit PC).
+fn command_line(answer: &[u64]) -> Option<String> {
+    let bytes: Vec<u8> = answer.iter().flat_map(|part| part.to_ne_bytes()).collect();
+    let length = u16::from_ne_bytes([*bytes.first()?, *bytes.get(1)?]) as usize;
+    let start = 2 * size_of::<usize>();
+    // "get" gives back None if the text would run past the end, instead of crashing
+    let letters: Vec<u16> = bytes
+        .get(start..start + length)?
+        .as_chunks::<2>() // each letter is 2 bytes
+        .0
+        .iter()
+        .map(|pair| u16::from_ne_bytes(*pair))
+        .collect();
+    Some(String::from_utf16_lossy(&letters))
+}
+
+// Python, node and bun run other people's scripts, so trusting the program would trust them all.
+// For those, say which script it is. Every other program gives back None.
+// A program can rewrite its own command line, so this is a good label, but not proof.
+// shortcut: Windows doesn't easily say which folder a program runs in, so "python backup.py"
+// is only known as "backup.py". Look the folder up if two scripts ever get mixed up.
+fn script(file: &str, line: &str) -> Option<String> {
+    let name = file.rsplit('\\').next().unwrap_or(file).to_lowercase();
+    let is_python = name.starts_with("python");
+    if !is_python && !["node.exe", "bun.exe"].contains(&name.as_str()) {
+        return None;
+    }
+    let words = split_words(line);
+    let after_program = words.iter().skip(1).map(String::as_str);
+    let script = if words.is_empty() {
+        // Don't fall back to the plain name: that one might be trusted already
+        "unknown script".to_string()
+    } else if is_python {
+        python_script(after_program, str::to_string)
+    } else {
+        js_script(after_program)
+    };
+    // Windows ignores upper and lower case in file names. A line break could slip a second,
+    // made-up item onto our lists, which have one item per line.
+    Some(script.to_lowercase().replace(char::is_control, "?"))
+}
+
+// Split a command into words. Quotes keep a path with spaces in one piece.
+fn split_words(line: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut quoted = false;
+    for letter in line.chars() {
+        match letter {
+            '"' => quoted = !quoted,
+            ' ' | '\t' if !quoted => words.push(String::new()),
+            _ => words.last_mut().unwrap().push(letter), // there's always at least one word
+        }
+    }
+    words.retain(|word| !word.is_empty()); // two spaces in a row leave an empty one
+    words
+}
+
+// The same as python_script, for node and bun:
+//   server.js --port 80  -> "server.js"
+//   run worker.ts        -> "worker.ts"
+//   x cowsay             -> "x cowsay" (bun downloads it first)
+//   -e "console.log(1)"  -> "-e"
+fn js_script<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        match word {
+            "-e" | "--eval" | "-p" | "--print" => return "-e".to_string(),
+            "x" => return format!("x {}", js_script(words)),
+            "run" => {} // "bun run worker.ts" is the same as "bun worker.ts"
+            // shortcut: only the common options that have a value after them
+            "-r" | "--require" | "--import" | "--preload" | "--loader" | "--conditions"
+            | "--env-file" | "--cwd" => {
+                words.next();
+            }
+            _ if word.starts_with('-') => {}
+            _ => return word.to_string(),
+        }
+    }
+    "no script".to_string()
 }
 
 // Turn PowerShell's answer about a file into the part shown in [ ].
@@ -133,24 +241,32 @@ impl Signers {
         Ok(())
     }
 
-    // For each process ID, what goes in [ ]: a signer, "hidden", "gone", or what's wrong.
+    // For each process ID, what goes after the name: "[Google LLC]", or for a program that runs
+    // scripts, "(backup.py) [Python Software Foundation]". In [ ] is a signer, "hidden", "gone",
+    // or what's wrong.
     fn look_up<'a>(&mut self, pids: BTreeSet<&'a str>) -> Result<HashMap<&'a str, String>> {
-        // Ask for every path first: a quick program may be gone in a moment
-        let files: Vec<(&str, Result<String>)> = pids
+        // Ask about every program first: a quick one may be gone in a moment
+        let files: Vec<(&str, Result<(String, String)>)> = pids
             .into_iter()
             .filter(|pid| *pid != "4") // always Windows itself, with no file to check
-            .map(|pid| (pid, program_file(pid.parse().unwrap_or(0))))
+            .map(|pid| (pid, program(pid.parse().unwrap_or(0))))
             .collect();
-        let paths = files.iter().filter_map(|(_, file)| file.as_ref().ok());
-        self.check(&paths.cloned().collect())?;
+        let paths = files.iter().filter_map(|(_, found)| found.as_ref().ok());
+        self.check(&paths.map(|(path, _)| path.clone()).collect())?;
 
         Ok(files
             .into_iter()
-            .map(|(pid, file)| {
-                let who = match file {
-                    Ok(path) => self.checked[&path].1.clone(),
-                    Err(e) if e.raw_os_error() == Some(ACCESS_DENIED) => "hidden".to_string(),
-                    Err(_) => "gone".to_string(),
+            .map(|(pid, found)| {
+                let who = match found {
+                    Ok((path, line)) => {
+                        let signer = &self.checked[&path].1;
+                        match script(&path, &line) {
+                            Some(script) => format!("({script}) [{signer}]"),
+                            None => format!("[{signer}]"),
+                        }
+                    }
+                    Err(e) if e.raw_os_error() == Some(ACCESS_DENIED) => "[hidden]".to_string(),
+                    Err(_) => "[gone]".to_string(),
                 };
                 (pid, who)
             })
@@ -244,7 +360,7 @@ fn parse(tasks: &str, net: &str, who: &HashMap<&str, String>) -> BTreeMap<String
 
         let mut name = names.get(pid).map_or("unknown", String::as_str).to_string();
         if let Some(who) = who.get(pid) {
-            name += &format!(" [{who}]");
+            name += &format!(" {who}");
         }
         let incoming = listening.contains(my_port);
         let (short, line) = describe_connection(&name, incoming, my_port, their_ip, their_port);
@@ -366,9 +482,13 @@ mod tests {
         let net = "TCP 192.168.1.5:50111 203.0.113.9:443 ESTABLISHED 4321";
         let real = HashMap::from([(
             "4321",
-            describe("Valid|Google LLC", r"C:\Chrome\chrome.exe"),
+            format!(
+                "[{}]",
+                describe("Valid|Google LLC", r"C:\Chrome\chrome.exe")
+            ),
         )]);
-        let fake = HashMap::from([("4321", describe("NotSigned|", r"C:\Temp\chrome.exe"))]);
+        let fake = describe("NotSigned|", r"C:\Temp\chrome.exe");
+        let fake = HashMap::from([("4321", format!("[{fake}]"))]);
 
         assert!(parse(TASKS, net, &real).contains_key("chrome.exe [Google LLC] 443"));
         let fake = parse(TASKS, net, &fake);
@@ -385,14 +505,94 @@ mod tests {
         assert_eq!(describe("", "a.exe"), "NotChecked: a.exe");
     }
 
-    // These two ask the real Windows, about files that never change
+    const PYTHON: &str = r"C:\Python312\python.exe";
+
+    #[test]
+    fn python_says_which_script_it_runs() {
+        let read = |line| script(PYTHON, line).unwrap();
+        assert_eq!(
+            read(r"python  scripts\Watch.py --books a,b"),
+            r"scripts\watch.py"
+        );
+        assert_eq!(
+            read(r#""C:\Python312\python.exe" "C:\My Apps\a.py""#),
+            r"c:\my apps\a.py"
+        );
+        assert_eq!(read("python -u -m http.server 80"), "-m http.server");
+        assert_eq!(read(r#"python -c "print(1)""#), "-c");
+        assert_eq!(read("python"), "no script");
+        let hidden = script(r"C:\Python312\pythonw.exe", r"pythonw bot.py").unwrap();
+        assert_eq!(hidden, "bot.py");
+    }
+
+    #[test]
+    fn node_and_bun_say_which_script_they_run() {
+        let node = |line| script(r"C:\Program Files\nodejs\node.exe", line).unwrap();
+        let line =
+            r#""C:\Program Files\nodejs\\node.exe"  "C:\nodejs\npx-cli.js" "-y" "server-pdf""#;
+        assert_eq!(node(line), r"c:\nodejs\npx-cli.js");
+        assert_eq!(node("node --no-warnings -r ./setup.js app.js"), "app.js");
+        assert_eq!(node(r#"node -e "fetch('x')""#), "-e");
+
+        let bun = |line| script(r"C:\Users\me\.bun\bin\bun.exe", line).unwrap();
+        assert_eq!(bun("bun run worker.ts --port 1"), "worker.ts");
+        assert_eq!(bun("bun x cowsay hi"), "x cowsay");
+        assert_eq!(bun("bun"), "no script");
+    }
+
+    #[test]
+    fn other_programs_have_no_script() {
+        assert_eq!(
+            script(r"C:\Chrome\chrome.exe", "chrome.exe backup.py"),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unknown_script_is_never_the_plain_name() {
+        // "python.exe [signer]" may be on the normal list from an older version
+        assert_eq!(script(PYTHON, "").unwrap(), "unknown script");
+    }
+
+    #[test]
+    fn a_command_cannot_add_a_line_to_our_lists() {
+        assert_eq!(script(PYTHON, "python \"a\nb.py\"").unwrap(), "a?b.py");
+    }
+
+    #[test]
+    fn approving_one_script_does_not_trust_the_others() {
+        let net = "TCP 192.168.1.5:50111 203.0.113.9:443 ESTABLISHED 4400";
+        let tasks = "\"python.exe\",\"4400\",\"N/A\"";
+        let who = HashMap::from([(
+            "4400",
+            "(backup.py) [Python Software Foundation]".to_string(),
+        )]);
+        let now = parse(tasks, net, &who);
+        assert!(now.contains_key("python.exe (backup.py) [Python Software Foundation] 443"));
+    }
+
+    #[test]
+    fn a_command_line_that_does_not_fit_is_ignored() {
+        assert_eq!(command_line(&[0; 4]).unwrap(), "");
+        assert_eq!(command_line(&[0xFFFF, 0, 0]), None); // says 65535 bytes, but has 8
+        assert_eq!(command_line(&[]), None);
+    }
+
+    // These ask the real Windows, about this test itself and a file that never changes
+
+    #[test]
+    fn windows_says_how_a_program_was_started() {
+        let (_, line) = program(process::id()).unwrap();
+        let ours: Vec<String> = env::args().collect();
+        assert_eq!(split_words(&line), ours);
+    }
 
     #[test]
     fn windows_says_which_file_a_program_came_from() {
         let me = env::current_exe().unwrap();
         let name = me.file_name().unwrap().to_str().unwrap();
-        assert!(program_file(process::id()).unwrap().ends_with(name));
-        assert!(program_file(0).is_err());
+        assert!(program(process::id()).unwrap().0.ends_with(name));
+        assert!(program(0).is_err());
     }
 
     #[test]

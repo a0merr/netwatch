@@ -8,7 +8,7 @@
 // Run it as root. Without that, Linux only shows you your own programs, and the rest are all
 // "unknown [hidden]".
 
-use crate::describe_connection; // "crate" is this project: that function is in main.rs
+use crate::{describe_connection, python_script}; // "crate" is this project: these are in main.rs
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Error, ErrorKind, Result};
@@ -174,47 +174,21 @@ fn program(pid: u32) -> String {
     let script = is_python.then(|| {
         let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
         let folder = fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_default();
-        python_script(&String::from_utf8_lossy(&line), &folder)
+        script_path(&String::from_utf8_lossy(&line), &folder)
     });
     name_and_path(&path.to_string_lossy(), script.as_deref())
 }
 
-// Which script is this Python running? "line" is the command that started it, with a zero byte
-// after each word, and "folder" is where it's running:
-//   python3 -u backup.py --fast  -> "/home/me/backup.py"
-//   python3 -m ulauncher start   -> "-m ulauncher"
-//   python3 -c "print(1)"        -> "-c"
-// The rest of the command stays out of our lists, because it can hold passwords.
+// Which script is this Python running, with its folder? "line" is the command that started it,
+// with a zero byte after each word, and "folder" is where it's running.
 // A program can rewrite this line, so it's a good label but not proof like the path in [ ].
-fn python_script(line: &str, folder: &Path) -> String {
-    let mut words = line.split_terminator('\0').skip(1); // skip "python3" itself
-    while let Some(word) = words.next() {
-        if word == "--check-hash-based-pycs" {
-            words.next(); // the one long option with a value after it
-            continue;
-        }
-        let Some(letters) = word.strip_prefix('-') else {
-            // Not an option, so it's the script. "components" tidies up "./backup.py"
-            let path: PathBuf = folder.join(word).components().collect();
-            return path.to_string_lossy().into_owned();
-        };
-        // Options can share a dash: "-um backup" means "-u -m backup". These four take a value,
-        // either right after the letter or as the next word.
-        if let Some(at) = letters.find(['c', 'm', 'W', 'X']) {
-            let (option, value) = letters[at..].split_at(1);
-            let value = if value.is_empty() {
-                words.next().unwrap_or_default()
-            } else {
-                value
-            };
-            match option {
-                "c" => return "-c".to_string(),
-                "m" => return format!("-m {value}"),
-                _ => {} // -W and -X are settings, so keep looking
-            }
-        }
-    }
-    "no script".to_string()
+fn script_path(line: &str, folder: &Path) -> String {
+    let words = line.split_terminator('\0').skip(1); // skip "python3" itself
+    python_script(words, |script| {
+        // "components" tidies up "./backup.py"
+        let path: PathBuf = folder.join(script).components().collect();
+        path.to_string_lossy().into_owned()
+    })
 }
 
 // "/usr/bin/curl" -> "curl [/usr/bin/curl]"
@@ -363,7 +337,7 @@ mod tests {
 
     #[test]
     fn python_says_which_script_it_runs() {
-        let read = |line: &str| python_script(&line.replace(' ', "\0"), Path::new("/home/me"));
+        let read = |line: &str| script_path(&line.replace(' ', "\0"), Path::new("/home/me"));
         assert_eq!(read("python3 /opt/backup.py --fast"), "/opt/backup.py");
         assert_eq!(read("python3 -u ./backup.py"), "/home/me/backup.py");
         assert_eq!(read("python3 -m ulauncher start"), "-m ulauncher");

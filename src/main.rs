@@ -121,6 +121,44 @@ fn short_name(line: &str) -> &str {
     }
 }
 
+// Which script is this Python running? "words" is the command that started it, after "python":
+//   -u backup.py --fast  -> "backup.py"
+//   -m ulauncher start   -> "-m ulauncher"
+//   -c "print(1)"        -> "-c"
+// The rest of the command stays out of our lists, because it can hold passwords.
+// "full" turns the script's name into what we save: Linux can add the folder it's in.
+fn python_script<'a>(
+    words: impl IntoIterator<Item = &'a str>,
+    full: impl Fn(&str) -> String,
+) -> String {
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        if word == "--check-hash-based-pycs" {
+            words.next(); // the one long option with a value after it
+            continue;
+        }
+        let Some(letters) = word.strip_prefix('-') else {
+            return full(word); // not an option, so it's the script
+        };
+        // Options can share a dash: "-um backup" means "-u -m backup". These four take a value,
+        // either right after the letter or as the next word.
+        if let Some(at) = letters.find(['c', 'm', 'W', 'X']) {
+            let (option, value) = letters[at..].split_at(1);
+            let value = if value.is_empty() {
+                words.next().unwrap_or_default()
+            } else {
+                value
+            };
+            match option {
+                "c" => return "-c".to_string(),
+                "m" => return format!("-m {value}"),
+                _ => {} // -W and -X are settings, so keep looking
+            }
+        }
+    }
+    "no script".to_string()
+}
+
 // Pick out what deserves an alert: it just connected, and it isn't normal or already waiting.
 // "before" is what was connected at the last check. Without it, something you cleared would
 // come straight back while it's still connected.
