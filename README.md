@@ -99,8 +99,12 @@ On Linux, run these from `/var/lib/netwatch` and write `sudo netwatch` in place 
 | `cargo run -- learn` | add everything connected right now to the normal list |
 | `cargo run -- watch` | keep checking, and report each new thing once |
 | `cargo run -- pending` | show what's waiting for a decision |
-| `cargo run -- approve onedrive` | trust the waiting items whose line contains that word |
+| `cargo run -- approve onedrive` | trust the waiting items whose line contains that word or phrase |
 | `cargo run -- clear powershell` | drop them without trusting them: you're told again next time they connect |
+
+If more than one item matches, `approve` and `clear` list them and ask first. Put quotes around a phrase with brackets in it: `approve "(/home/me/backup.py)"`.
+
+`learn` and `approve` won't trust an `unknown` program, because that would trust every program netwatch can't name on that port. You can still `clear` it.
 
 You can `approve` and `clear` while `watch` is running. It re-reads the lists at every check.
 
