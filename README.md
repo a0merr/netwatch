@@ -69,25 +69,22 @@ Needs systemd, [Rust](https://rustup.rs) 1.88 or newer, and on Ubuntu or Debian:
 sudo apt install build-essential pkg-config libssl-dev
 ```
 
-Then build it and set up the service:
+Then:
 
 ```bash
 git clone https://github.com/a0merr/netwatch
 cd netwatch
-cargo build --release
-sudo install -m 755 target/release/netwatch /usr/local/bin/netwatch
-sudo install -m 644 netwatch.service /etc/systemd/system/
-sudo mkdir -p /var/lib/netwatch
-sudo systemctl daemon-reload
+./install.sh
 ```
 
-Open the apps you normally use, check the list, then save it as normal and start watching:
+[The script](install.sh) builds netwatch, sets it up as a service that starts at every boot, and asks for your Agent HQ address if you use one. The first time, it shows what's connected and only trusts it if you say yes. If something new connects while you're reading, it shows you the list again instead of trusting it.
+
+To update, run `git pull` and then `./install.sh` again. Your lists are kept. To remove it:
 
 ```bash
-cd /var/lib/netwatch
-sudo netwatch                            # read this list first
-sudo netwatch learn
-sudo systemctl enable --now netwatch     # starts now, and at every boot
+sudo systemctl disable --now netwatch
+sudo rm /usr/local/bin/netwatch /etc/systemd/system/netwatch.service
+sudo rm -r /var/lib/netwatch /etc/netwatch.env     # your lists and Agent HQ token
 ```
 
 It runs as root, because Linux only shows other users' programs to root. The service gives up the root rights it doesn't need, and can't change system files.
@@ -127,7 +124,7 @@ Start-ScheduledTask -TaskName "Netwatch"
 
 If `HQ_URL` and `HQ_TOKEN` are set, `watch` also sends each new item to [Agent HQ](https://github.com/a0merr/agent-hq-public), which passes it on to Discord or your phone. The token is read from the environment and never saved in the code. Without them, netwatch still works and keeps its waiting list.
 
-On Linux, put both in `/etc/netwatch.env` as `HQ_URL=...` and `HQ_TOKEN=...`, readable by root only (`sudo chmod 600`), then restart the service. Linux reports as "Netwatch (Linux)", so each PC gets its own desk.
+On Linux, `install.sh` asks for both and saves them in `/etc/netwatch.env`, readable by root only. To change them, edit that file and run `sudo systemctl restart netwatch`. Linux reports as "Netwatch (Linux)", so each PC gets its own desk.
 
 An alarm that fails quietly is worse than none, so:
 
