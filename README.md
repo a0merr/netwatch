@@ -130,7 +130,8 @@ An alarm that fails quietly is worse than none, so:
 
 - **If Agent HQ can't be reached,** the alert is sent again every minute until it gets through.
 - **If a check fails,** netwatch tries again 2 seconds later. After 5 failures in a row, its desk shows the error.
-- **If netwatch stops,** Agent HQ notices. It reports every 10 minutes and says when the next report is due, so a missing one gets flagged, usually within an hour.
+- **If netwatch stops on Windows,** Agent HQ notices. It reports every 10 minutes and says when the next report is due, so a missing one gets flagged, usually within an hour.
+- **If netwatch crashes on Linux,** systemd starts it again 10 seconds later. Agent HQ doesn't watch for missing reports there, because a sleeping laptop looks the same as a stopped netwatch. The catch: if someone turns it off, nothing tells you.
 - **Once you've decided on everything,** its desk goes back to "Watching".
 
 ## Why it works this way

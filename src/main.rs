@@ -14,11 +14,11 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-use linux::{DESK, Programs, snapshot};
+use linux::{ALWAYS_ON, DESK, Programs, snapshot};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows::{DESK, Signers as Programs, snapshot};
+use windows::{ALWAYS_ON, DESK, Signers as Programs, snapshot};
 
 const NORMAL: &str = "baseline.txt"; // things you said are fine
 const PENDING: &str = "pending.txt"; // things waiting for you to decide
@@ -69,7 +69,9 @@ fn tell_hq(status: &str, message: &str) -> bool {
         .build()
         .into();
     // Say when the next report is due. If it doesn't come, Agent HQ knows netwatch stopped.
-    let next_run = Local::now().timestamp_millis() + REPORT_EVERY.as_millis() as i64;
+    // A laptop can't promise that: closing the lid would look the same. Then this is None.
+    let next_run =
+        ALWAYS_ON.then(|| Local::now().timestamp_millis() + REPORT_EVERY.as_millis() as i64);
     let result = agent
         .post(format!("{}/api/checkin", url.trim_end_matches('/')))
         .header("Authorization", format!("Bearer {token}"))
