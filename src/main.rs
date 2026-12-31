@@ -4,7 +4,7 @@
 use chrono::Local;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, ErrorKind, Result, Write, stdin, stdout};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use std::{env, fs, process};
@@ -121,6 +121,32 @@ fn short_name(line: &str) -> &str {
         Some((short, address)) if !address.contains(' ') => short,
         _ => line,
     }
+}
+
+// Did netwatch fail to find out which program this is? Trusting one of these would trust every
+// program it can't name on that port. "unknown [/opt/unknown] 443" is fine: that one has a file.
+fn is_unknown(line: &str) -> bool {
+    line.strip_prefix("unknown ").is_some_and(|rest| {
+        !rest.starts_with('[') || rest.starts_with("[gone]") || rest.starts_with("[hidden]")
+    })
+}
+
+// The lines that contain the whole phrase. Capitals don't matter.
+fn matching(list: &BTreeSet<String>, phrase: &str) -> BTreeSet<String> {
+    let phrase = phrase.to_lowercase();
+    list.iter()
+        .filter(|line| line.to_lowercase().contains(&phrase))
+        .cloned()
+        .collect()
+}
+
+// Ask a yes or no question. Anything but yes is a no, and so is having nobody there to answer.
+fn confirm(question: &str) -> Result<bool> {
+    print!("{question} [y/N] ");
+    stdout().flush()?; // show the question before waiting for the answer
+    let mut answer = String::new();
+    stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 // Pick out what deserves an alert: it just connected, and it isn't normal or already waiting.
@@ -252,12 +278,18 @@ fn watch() {
 fn main() -> Result<()> {
     // The words after "cargo run --", if there are any
     let mode = env::args().nth(1).unwrap_or_default();
-    let word = env::args().nth(2).unwrap_or_default().to_lowercase();
+    let phrase = env::args().skip(2).collect::<Vec<_>>().join(" ");
 
     match mode.as_str() {
         "learn" => {
             let mut known = load(NORMAL)?;
-            known.extend(snapshot(&mut Programs::default())?.into_keys());
+            for (short, line) in snapshot(&mut Programs::default())? {
+                if is_unknown(&short) {
+                    println!("Not saved, because netwatch can't tell what it is: {line}");
+                } else {
+                    known.insert(short);
+                }
+            }
             save(NORMAL, &known)?;
             println!("Saved {} entries as normal.", known.len());
         }
@@ -269,22 +301,32 @@ fn main() -> Result<()> {
             println!("End of list.");
         }
         "approve" | "clear" => {
-            if word.is_empty() {
+            if phrase.trim().is_empty() {
                 println!("Say which one, like: {mode} onedrive");
                 return Ok(());
             }
-            // Split the list in two: lines that contain the word, and the rest
-            let (picked, rest): (BTreeSet<String>, BTreeSet<String>) = load(PENDING)?
-                .into_iter()
-                .partition(|line| line.to_lowercase().contains(&word));
+            let mut picked = matching(&load(PENDING)?, &phrase);
+            if mode == "approve" {
+                for line in picked.iter().filter(|line| is_unknown(line)) {
+                    println!("Can't approve, because netwatch can't tell what it is: {line}");
+                }
+                picked.retain(|line| !is_unknown(line));
+            }
             for line in &picked {
                 println!("{mode}: {}", short_name(line));
+            }
+            if picked.len() > 1 && !confirm(&format!("{mode} all {}?", picked.len()))? {
+                println!("Nothing changed.");
+                return Ok(());
             }
             if mode == "approve" {
                 let mut known = load(NORMAL)?;
                 known.extend(picked.iter().map(|line| short_name(line).to_string()));
                 save(NORMAL, &known)?;
             }
+            // Read the list again: watch may have added to it while you were deciding
+            let mut rest = load(PENDING)?;
+            rest.retain(|line| !picked.contains(line));
             save(PENDING, &rest)?;
             println!("{} picked, {} still waiting.", picked.len(), rest.len());
         }
@@ -324,6 +366,25 @@ mod tests {
     // Make a list out of a few words
     fn list(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn the_whole_phrase_has_to_match() {
+        let mine = "python3.14 (/home/me/backup.py) [/usr/bin/python3.14] 443 to 203.0.113.9";
+        let other = "python3.14 (/tmp/evil.py) [/usr/bin/python3.14] 443 to 203.0.113.9";
+        let waiting = list(&[mine, other]);
+        assert_eq!(matching(&waiting, "python3.14 (/HOME/me"), list(&[mine]));
+        assert_eq!(matching(&waiting, "python3.14 backup.py"), list(&[]));
+        assert_eq!(matching(&waiting, "python3.14").len(), 2);
+    }
+
+    #[test]
+    fn a_program_we_cannot_name_is_never_trusted() {
+        assert!(is_unknown("unknown [gone] 443 to 203.0.113.9"));
+        assert!(is_unknown("unknown [hidden] IN 22 from 192.168.1.20"));
+        assert!(is_unknown("unknown 443")); // Windows can leave out the [ ]
+        assert!(!is_unknown("unknown [/opt/unknown] 443")); // a program with that name
+        assert!(!is_unknown("svchost.exe (BITS) [hidden] 80"));
     }
 
     #[test]
