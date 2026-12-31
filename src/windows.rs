@@ -10,6 +10,7 @@ use std::process::Command;
 use std::time::SystemTime;
 
 pub const DESK: &str = "Netwatch"; // our name in Agent HQ
+pub const ALWAYS_ON: bool = true; // a desktop PC, so a missing report means something is wrong
 
 const NO_WINDOW: u32 = 0x0800_0000; // Windows' code for "don't open a window"
 const ASK_NAME: u32 = 0x1000; // Windows' code for "I only want to ask which program this is"
