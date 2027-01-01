@@ -139,7 +139,7 @@ fn script(file: &str, line: &str) -> Option<String> {
     } else if is_python {
         python_script(after_program, str::to_string)
     } else {
-        js_script(after_program)
+        js_script(after_program, name == "bun.exe")
     };
     // Windows ignores upper and lower case in file names. A line break could slip a second,
     // made-up item onto our lists, which have one item per line.
@@ -161,28 +161,87 @@ fn split_words(line: &str) -> Vec<String> {
     words
 }
 
+// The options that have a value after them, like "--title web". Without these lists, "web" would
+// pass for the script.
+// shortcut: these are from node 25 and bun 1.3. Add new ones if a value shows up as a script.
+#[rustfmt::skip] // one per line would take a page
+const NODE_VALUES: &[&str] = &[
+    "-C", "-r", "--allow-fs-read", "--allow-fs-write", "--build-sea", "--build-snapshot-config",
+    "--conditions", "--cpu-prof-dir", "--cpu-prof-interval", "--cpu-prof-name", "--debug-port",
+    "--diagnostic-dir", "--disable-proto", "--disable-warning", "--dns-result-order", "--env-file",
+    "--env-file-if-exists", "--experimental-config-file", "--experimental-loader",
+    "--experimental-sea-config", "--experimental-test-isolation", "--heap-prof-dir",
+    "--heap-prof-interval", "--heap-prof-name", "--heapsnapshot-near-heap-limit",
+    "--heapsnapshot-signal", "--icu-data-dir", "--import", "--input-type", "--inspect-port",
+    "--inspect-publish-uid", "--loader", "--localstorage-file", "--max-http-header-size",
+    "--max-old-space-size-percentage", "--network-family-autoselection-attempt-timeout",
+    "--openssl-config", "--redirect-warnings", "--report-dir", "--report-directory",
+    "--report-filename", "--report-signal", "--require", "--secure-heap", "--secure-heap-min",
+    "--security-revert", "--security-reverts", "--snapshot-blob", "--test-concurrency",
+    "--test-coverage-branches", "--test-coverage-exclude", "--test-coverage-functions",
+    "--test-coverage-include", "--test-coverage-lines", "--test-global-setup", "--test-isolation",
+    "--test-name-pattern", "--test-reporter", "--test-reporter-destination",
+    "--test-rerun-failures", "--test-shard", "--test-skip-pattern", "--test-timeout", "--title",
+    "--tls-cipher-list", "--tls-keylog", "--trace-event-categories", "--trace-event-file-pattern",
+    "--trace-require-module", "--unhandled-rejections", "--use-largepages", "--v8-pool-size",
+    "--watch-kill-signal", "--watch-path",
+];
+#[rustfmt::skip]
+const BUN_VALUES: &[&str] = &[
+    "-F", "-d", "-l", "-r", "-u", "--conditions", "--console-depth", "--cpu-prof-dir",
+    "--cpu-prof-interval", "--cpu-prof-name", "--cron-period", "--cron-title", "--cwd", "--define",
+    "--dns-result-order", "--drop", "--elide-lines", "--env-file", "--extension-order", "--feature",
+    "--fetch-preconnect", "--filter", "--heap-prof-dir", "--heap-prof-name", "--import",
+    "--install", "--jsx-factory", "--jsx-fragment", "--jsx-import-source", "--jsx-runtime",
+    "--loader", "--main-fields", "--max-http-header-size", "--origin", "--port", "--preload",
+    "--require", "--shell", "--title", "--tsconfig-override", "--unhandled-rejections",
+    "--user-agent",
+];
+const BUN_X_VALUES: &[&str] = &["-p", "--package"];
+
 // The same as python_script, for node and bun:
 //   server.js --port 80  -> "server.js"
-//   run worker.ts        -> "worker.ts"
-//   x cowsay             -> "x cowsay" (bun downloads it first)
 //   -e "console.log(1)"  -> "-e"
-fn js_script<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+//   --run build          -> "--run build" (node runs "build" from package.json)
+//   run worker.ts        -> "worker.ts" (bun only)
+//   x cowsay             -> "x cowsay" (bun downloads it first)
+fn js_script<'a>(words: impl IntoIterator<Item = &'a str>, is_bun: bool) -> String {
+    let mut values = if is_bun { BUN_VALUES } else { NODE_VALUES };
+    let mut before = ""; // "x " once we've seen "bun x"
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
-        match word {
-            "-e" | "--eval" | "-p" | "--print" => return "-e".to_string(),
-            "x" => return format!("x {}", js_script(words)),
-            "run" => {} // "bun run worker.ts" is the same as "bun worker.ts"
-            // shortcut: only the common options that have a value after them
-            "-r" | "--require" | "--import" | "--preload" | "--loader" | "--conditions"
-            | "--env-file" | "--cwd" => {
-                words.next();
+        if !word.starts_with('-') {
+            match word {
+                "run" if is_bun && before.is_empty() => continue, // the same as without "run"
+                "x" if is_bun && before.is_empty() => {
+                    (values, before) = (BUN_X_VALUES, "x ");
+                    continue;
+                }
+                _ => return format!("{before}{word}"),
             }
-            _ if word.starts_with('-') => {}
-            _ => return word.to_string(),
+        }
+        // The value can be the next word, or in the same one: "--title=web"
+        let (option, value) = match word.split_once('=') {
+            Some((option, value)) => (option, Some(value)),
+            None => (word, None),
+        };
+        let option = option.replace('_', "-"); // node takes "--env_file" too
+        if values.contains(&option.as_str()) {
+            if value.is_none() {
+                words.next(); // step over it
+            }
+        } else if before.is_empty() {
+            let is_code = option.starts_with("-e") || option.starts_with("-p"); // also "-pe"
+            if is_code || option == "--eval" || option == "--print" {
+                return "-e".to_string();
+            }
+            if option == "--run" && !is_bun {
+                let name = value.or_else(|| words.next()).unwrap_or_default();
+                return format!("--run {name}");
+            }
         }
     }
-    "no script".to_string()
+    format!("{before}no script")
 }
 
 // Turn PowerShell's answer about a file into the part shown in [ ].
@@ -545,6 +604,24 @@ mod tests {
         assert_eq!(bun("bun run worker.ts --port 1"), "worker.ts");
         assert_eq!(bun("bun x cowsay hi"), "x cowsay");
         assert_eq!(bun("bun"), "no script");
+
+        // The value after an option isn't the script
+        assert_eq!(node("node --title web app.js"), "app.js");
+        assert_eq!(node("node --title=web app.js"), "app.js");
+        assert_eq!(node("node --env_file .env -C dev app.js"), "app.js"); // _ works like -
+        assert_eq!(bun("bun --port 4000 run -d A:1 worker.ts"), "worker.ts");
+        // These two mean different things to node and bun
+        assert_eq!(node("node --inspect app.js"), "app.js");
+        assert_eq!(node("node -c app.js"), "app.js");
+        assert_eq!(bun("bun -c app.js"), "app.js");
+        assert_eq!(node("node x app.js"), "x");
+        assert_eq!(node("node run app.js"), "run");
+        assert_eq!(bun("bun x -p @angular/cli ng new"), "x ng");
+        // Code can hold passwords, so it never goes in our lists
+        assert_eq!(node(r#"node -pe "secret()""#), "-e");
+        assert_eq!(node("node --eval=secret() app.js"), "-e");
+        assert_eq!(bun("bun -esecret() app.js"), "-e");
+        assert_eq!(node("node --run build"), "--run build");
     }
 
     #[test]
