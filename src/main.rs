@@ -168,12 +168,14 @@ fn python_script<'a>(
     "no script".to_string()
 }
 
-// Did netwatch fail to find out which program this is? Trusting one of these would trust every
-// program it can't name on that port. "unknown [/opt/unknown] 443" is fine: that one has a file.
+// Did netwatch fail to find out which program or script this is? Trusting one of these would trust
+// every one it can't name on that port. "unknown [/opt/unknown] 443" is fine: that one has a file.
 fn is_unknown(line: &str) -> bool {
-    line.strip_prefix("unknown ").is_some_and(|rest| {
-        !rest.starts_with('[') || rest.starts_with("[gone]") || rest.starts_with("[hidden]")
-    })
+    let name = line.split(" [").next().unwrap_or(line); // the part before the signer or file
+    name.ends_with(" (unknown script)")
+        || line.strip_prefix("unknown ").is_some_and(|rest| {
+            !rest.starts_with('[') || rest.starts_with("[gone]") || rest.starts_with("[hidden]")
+        })
 }
 
 // The lines that contain the whole phrase. Capitals don't matter.
@@ -430,6 +432,12 @@ mod tests {
         assert!(is_unknown("unknown 443")); // Windows can leave out the [ ]
         assert!(!is_unknown("unknown [/opt/unknown] 443")); // a program with that name
         assert!(!is_unknown("svchost.exe (BITS) [hidden] 80"));
+        // Python, but Windows wouldn't say which script
+        assert!(is_unknown("python.exe (unknown script) [Python] 443"));
+        assert!(!is_unknown("python.exe (backup.py) [Python] 443"));
+        assert!(!is_unknown(
+            r"a.exe [NotSigned: c:\b (unknown script) [1]\a.exe] 443"
+        )); // a folder
     }
 
     #[test]

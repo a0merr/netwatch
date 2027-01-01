@@ -112,7 +112,7 @@ On Linux, run these from `/var/lib/netwatch` and write `sudo netwatch` in place 
 
 If more than one item matches, `approve` and `clear` list them and ask first. Put quotes around a phrase with brackets in it: `approve "(/home/me/backup.py)"`.
 
-`learn` and `approve` won't trust an `unknown` program, because that would trust every program netwatch can't name on that port. You can still `clear` it.
+`learn` and `approve` won't trust an `unknown` program or an `(unknown script)`, because that would trust every one netwatch can't name on that port. You can still `clear` it.
 
 You can `approve` and `clear` while `watch` is running. It re-reads the lists at every check.
 
