@@ -123,12 +123,59 @@ fn short_name(line: &str) -> &str {
     }
 }
 
-// Did netwatch fail to find out which program this is? Trusting one of these would trust every
-// program it can't name on that port. "unknown [/opt/unknown] 443" is fine: that one has a file.
+// Which script is this Python running? "words" is the command that started it, after "python":
+//   -u backup.py --fast  -> "backup.py"
+//   start.py backup.py   -> "start.py > backup.py"
+//   -m ulauncher start   -> "-m ulauncher"
+//   -c "print(1)"        -> "-c"
+// The rest of the command stays out of our lists, because it can hold passwords.
+// "full" turns the script's name into what we save: Linux can add the folder it's in.
+fn python_script<'a>(
+    words: impl IntoIterator<Item = &'a str>,
+    full: impl Fn(&str) -> String,
+) -> String {
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        if word == "--check-hash-based-pycs" {
+            words.next(); // the one long option with a value after it
+            continue;
+        }
+        let Some(letters) = word.strip_prefix('-') else {
+            // Not an option, so it's the script. If it was given another script, that's probably
+            // the one doing the work, so name both.
+            let is_script = |word: &&str| !word.starts_with('-') && word.ends_with(".py");
+            return match words.find(is_script) {
+                Some(other) => format!("{} > {}", full(word), full(other)),
+                None => full(word),
+            };
+        };
+        // Options can share a dash: "-um backup" means "-u -m backup". These four take a value,
+        // either right after the letter or as the next word.
+        if let Some(at) = letters.find(['c', 'm', 'W', 'X']) {
+            let (option, value) = letters[at..].split_at(1);
+            let value = if value.is_empty() {
+                words.next().unwrap_or_default()
+            } else {
+                value
+            };
+            match option {
+                "c" => return "-c".to_string(),
+                "m" => return format!("-m {value}"),
+                _ => {} // -W and -X are settings, so keep looking
+            }
+        }
+    }
+    "no script".to_string()
+}
+
+// Did netwatch fail to find out which program or script this is? Trusting one of these would trust
+// every one it can't name on that port. "unknown [/opt/unknown] 443" is fine: that one has a file.
 fn is_unknown(line: &str) -> bool {
-    line.strip_prefix("unknown ").is_some_and(|rest| {
-        !rest.starts_with('[') || rest.starts_with("[gone]") || rest.starts_with("[hidden]")
-    })
+    let name = line.split(" [").next().unwrap_or(line); // the part before the signer or file
+    name.ends_with(" (unknown script)")
+        || line.strip_prefix("unknown ").is_some_and(|rest| {
+            !rest.starts_with('[') || rest.starts_with("[gone]") || rest.starts_with("[hidden]")
+        })
 }
 
 // The lines that contain the whole phrase. Capitals don't matter.
@@ -385,6 +432,15 @@ mod tests {
         assert!(is_unknown("unknown 443")); // Windows can leave out the [ ]
         assert!(!is_unknown("unknown [/opt/unknown] 443")); // a program with that name
         assert!(!is_unknown("svchost.exe (BITS) [hidden] 80"));
+        // Python, but the system wouldn't say which script
+        assert!(is_unknown("python.exe (unknown script) [Python] 443"));
+        assert!(is_unknown(
+            "python3.14 (unknown script) [/usr/bin/python3.14] 443"
+        ));
+        assert!(!is_unknown("python.exe (backup.py) [Python] 443"));
+        assert!(!is_unknown(
+            r"a.exe [NotSigned: c:\b (unknown script) [1]\a.exe] 443"
+        )); // a folder
     }
 
     #[test]

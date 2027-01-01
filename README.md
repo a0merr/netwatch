@@ -6,7 +6,7 @@
 ![Linux](https://img.shields.io/badge/linux-systemd-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A small network monitor for Windows and Linux desktops. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 840 lines of Rust, plus tests.
+A small network monitor for Windows and Linux desktops. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 1,000 lines of Rust, plus tests.
 
 On Linux it pairs well with [secstatus](https://github.com/a0merr/secstatus). secstatus sees each connection the moment it opens, but goes by the program's name. netwatch checks where the program's file is, so a fake `curl` in `/tmp` stands out.
 
@@ -30,6 +30,12 @@ On Windows, the part in `[ ]` says who made the program:
 | `[HashMismatch: c:\...]` | the file was changed after it was signed. Look into this one |
 | `[hidden]` | Windows won't say, which is normal for its own services |
 | `[gone]` | it finished before netwatch could look |
+
+Python, node and bun run other people's scripts, so for those it also names the script:
+
+```
+NEW  python.exe (scripts\backup.py) [Python Software Foundation] 443 to 203.0.113.9
+```
 
 Linux programs aren't signed that way, so there it says where the file is:
 
@@ -58,6 +64,8 @@ cargo run -- watch      # check every 2 seconds
 ```
 
 Read the list from a plain `cargo run` before you `learn`: anything already connected gets trusted.
+
+**Coming from 0.2?** Python, node and bun now show which script they run, so you'll be asked about those once more. Their old entries, like `python.exe [Python Software Foundation] 443`, no longer match anything.
 
 **Coming from 0.1?** The lists now include the signer, so old entries no longer match. Move `baseline.txt` away and `learn` again.
 
@@ -104,7 +112,7 @@ On Linux, run these from `/var/lib/netwatch` and write `sudo netwatch` in place 
 
 If more than one item matches, `approve` and `clear` list them and ask first. Put quotes around a phrase with brackets in it: `approve "(/home/me/backup.py)"`.
 
-`learn` and `approve` won't trust an `unknown` program, because that would trust every program netwatch can't name on that port. You can still `clear` it.
+`learn` and `approve` won't trust an `unknown` program or an `(unknown script)`, because that would trust every one netwatch can't name on that port. You can still `clear` it.
 
 You can `approve` and `clear` while `watch` is running. It re-reads the lists at every check.
 
@@ -144,15 +152,16 @@ An alarm that fails quietly is worse than none, so:
 - **It goes by signer, not file location, when it can.** Many apps move to a new folder with every update, which would set off a false alarm each time.
 - **It separates incoming from outgoing.** On an incoming connection, the other side's port is random, so saving it would set off a false alarm every time. netwatch checks which ports the PC is listening on, and records the local port and who connected instead.
 - **It names the service behind `svchost.exe`.** Many Windows services run under that one name, and malware likes to borrow it. `svchost.exe (BITS) [hidden] 80` can be approved without trusting the rest. One with no service behind it shows as `(no service)`, which is worth a look.
-- **It names the script behind Python.** On Linux, every Python script runs as the same program. Naming the script means you can approve one without trusting the rest. Only the script is kept, because the rest of a command can hold passwords.
+- **It names the script behind Python, and on Windows behind node and bun too.** Every Python script runs as the same program. Naming the script means you can approve one without trusting the rest. If a script starts another one, like `start.py backup.py`, it names both. Only the script is kept, because the rest of a command can hold passwords.
 - **It ignores a snap's version folder.** `/snap/firefox/5678/` changes with every update, so it's saved as `/snap/firefox/current/`.
 - **It cleans up file names.** On Linux a file name can hold a line break, which could slip a made-up entry into the lists.
 - **It keeps a waiting list.** Many connections last a second or two. By the time you look, there's nothing left to `learn`, so each one is saved until you approve or clear it.
 
 ## What it won't catch
 
-- **What a trusted program is told to do.** On Windows, once `python.exe` is normal, so is every Python script. On Linux that's still true for `node`, `bash` and others.
-- **A script that lies about its name.** On Linux, a program can rewrite its own command line. The path in `[ ]` is much harder to fake.
+- **What a trusted program is told to do.** Once `powershell.exe` is normal, so is every PowerShell script. On Linux that's still true for `node`, `bash` and others.
+- **Two scripts with the same short name on Windows.** `python backup.py` is only known as `backup.py`, whichever folder it's in. Start it with its full path to tell them apart.
+- **A script that lies about its name.** A program can rewrite its own command line. What's in `[ ]` is much harder to fake.
 - **Docker containers on Linux.** Most have their own network, which netwatch doesn't look into.
 - **Fakes of hidden programs.** For services marked `[hidden]`, there's only the name to go by. A copy that you run yourself normally shows its file, so it won't match.
 - **Changes in memory.** It checks the file on disk, not the running program.
@@ -174,6 +183,6 @@ Most run on sample text, so they don't depend on what your PC is doing. A few as
 ## Next
 
 - Ask Windows for connections directly, instead of reading `tasklist` and `netstat`
-- Name the script behind `node` and `bash` on Linux, and behind Python on Windows
+- Name the script behind `node` and `bash` on Linux, and behind PowerShell on Windows
 
 MIT license.
