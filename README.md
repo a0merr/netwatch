@@ -6,7 +6,7 @@
 ![Linux](https://img.shields.io/badge/linux-systemd-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A small network monitor for Windows and Linux desktops. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 960 lines of Rust, plus tests.
+A small network monitor for Windows and Linux desktops. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 1,000 lines of Rust, plus tests.
 
 On Linux it pairs well with [secstatus](https://github.com/a0merr/secstatus). secstatus sees each connection the moment it opens, but goes by the program's name. netwatch checks where the program's file is, so a fake `curl` in `/tmp` stands out.
 
@@ -77,25 +77,22 @@ Needs systemd, [Rust](https://rustup.rs) 1.88 or newer, and on Ubuntu or Debian:
 sudo apt install build-essential pkg-config libssl-dev
 ```
 
-Then build it and set up the service:
+Then:
 
 ```bash
 git clone https://github.com/a0merr/netwatch
 cd netwatch
-cargo build --release
-sudo install -m 755 target/release/netwatch /usr/local/bin/netwatch
-sudo install -m 644 netwatch.service /etc/systemd/system/
-sudo mkdir -p /var/lib/netwatch
-sudo systemctl daemon-reload
+./install.sh
 ```
 
-Open the apps you normally use, check the list, then save it as normal and start watching:
+[The script](install.sh) builds netwatch, sets it up as a service that starts at every boot, and asks for your Agent HQ address if you use one. The first time, it shows what's connected and only trusts it if you say yes. If something new connects while you're reading, it shows you the list again instead of trusting it.
+
+To update, run `git pull` and then `./install.sh` again. Your lists are kept. To remove it:
 
 ```bash
-cd /var/lib/netwatch
-sudo netwatch                            # read this list first
-sudo netwatch learn
-sudo systemctl enable --now netwatch     # starts now, and at every boot
+sudo systemctl disable --now netwatch
+sudo rm /usr/local/bin/netwatch /etc/systemd/system/netwatch.service
+sudo rm -r /var/lib/netwatch /etc/netwatch.env     # your lists and Agent HQ token
 ```
 
 It runs as root, because Linux only shows other users' programs to root. The service gives up the root rights it doesn't need, and can't change system files.
@@ -110,8 +107,12 @@ On Linux, run these from `/var/lib/netwatch` and write `sudo netwatch` in place 
 | `cargo run -- learn` | add everything connected right now to the normal list |
 | `cargo run -- watch` | keep checking, and report each new thing once |
 | `cargo run -- pending` | show what's waiting for a decision |
-| `cargo run -- approve onedrive` | trust the waiting items whose line contains that word |
+| `cargo run -- approve onedrive` | trust the waiting items whose line contains that word or phrase |
 | `cargo run -- clear powershell` | drop them without trusting them: you're told again next time they connect |
+
+If more than one item matches, `approve` and `clear` list them and ask first. Put quotes around a phrase with brackets in it: `approve "(/home/me/backup.py)"`.
+
+`learn` and `approve` won't trust an `unknown` program, because that would trust every program netwatch can't name on that port. You can still `clear` it.
 
 You can `approve` and `clear` while `watch` is running. It re-reads the lists at every check.
 
@@ -135,13 +136,14 @@ Start-ScheduledTask -TaskName "Netwatch"
 
 If `HQ_URL` and `HQ_TOKEN` are set, `watch` also sends each new item to [Agent HQ](https://github.com/a0merr/agent-hq-public), which passes it on to Discord or your phone. The token is read from the environment and never saved in the code. Without them, netwatch still works and keeps its waiting list.
 
-On Linux, put both in `/etc/netwatch.env` as `HQ_URL=...` and `HQ_TOKEN=...`, readable by root only (`sudo chmod 600`), then restart the service. Linux reports as "Netwatch (Linux)", so each PC gets its own desk.
+On Linux, `install.sh` asks for both and saves them in `/etc/netwatch.env`, readable by root only. To change them, edit that file and run `sudo systemctl restart netwatch`. Linux reports as "Netwatch (Linux)", so each PC gets its own desk.
 
 An alarm that fails quietly is worse than none, so:
 
 - **If Agent HQ can't be reached,** the alert is sent again every minute until it gets through.
 - **If a check fails,** netwatch tries again 2 seconds later. After 5 failures in a row, its desk shows the error.
-- **If netwatch stops,** Agent HQ notices. It reports every 10 minutes and says when the next report is due, so a missing one gets flagged, usually within an hour.
+- **If netwatch stops on Windows,** Agent HQ notices. It reports every 10 minutes and says when the next report is due, so a missing one gets flagged, usually within an hour.
+- **If netwatch crashes on Linux,** systemd starts it again 10 seconds later. Agent HQ doesn't watch for missing reports there, because a sleeping laptop looks the same as a stopped netwatch. The catch: if someone turns it off, nothing tells you.
 - **Once you've decided on everything,** its desk goes back to "Watching".
 
 ## Why it works this way

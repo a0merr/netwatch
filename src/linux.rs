@@ -16,6 +16,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 pub const DESK: &str = "Netwatch (Linux)"; // our name in Agent HQ. Same name = same desk as Windows
+pub const ALWAYS_ON: bool = false; // a laptop sleeps, so a missing report means nothing
 
 const ESTABLISHED: u8 = 0x01; // Linux's code for "connected"
 const LISTENING: u8 = 0x0A; // Linux's code for "waiting for someone to connect"
