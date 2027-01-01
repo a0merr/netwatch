@@ -128,7 +128,7 @@ fn command_line(answer: &[u64]) -> Option<String> {
 fn script(file: &str, line: &str) -> Option<String> {
     let name = file.rsplit('\\').next().unwrap_or(file).to_lowercase();
     let is_python = name.starts_with("python");
-    if !is_python && !["node.exe", "bun.exe"].contains(&name.as_str()) {
+    if !is_python && !["node.exe", "bun.exe", "bunx.exe"].contains(&name.as_str()) {
         return None;
     }
     let words = split_words(line);
@@ -139,7 +139,9 @@ fn script(file: &str, line: &str) -> Option<String> {
     } else if is_python {
         python_script(after_program, str::to_string)
     } else {
-        js_script(after_program, name == "bun.exe")
+        // "bunx cowsay" is short for "bun x cowsay"
+        let x = (name == "bunx.exe").then_some("x");
+        js_script(x.into_iter().chain(after_program), name != "node.exe")
     };
     // Windows ignores upper and lower case in file names. A line break could slip a second,
     // made-up item onto our lists, which have one item per line.
@@ -204,10 +206,12 @@ const BUN_X_VALUES: &[&str] = &["-p", "--package"];
 //   -e "console.log(1)"  -> "-e"
 //   --run build          -> "--run build" (node runs "build" from package.json)
 //   run worker.ts        -> "worker.ts" (bun only)
-//   x cowsay             -> "x cowsay" (bun downloads it first)
+//   x cowsay             -> "x cowsay" (bun only)
+//   x add cowsay@latest  -> "x add cowsay@latest" (how bunx downloads it)
+//   inspect app.js       -> "inspect app.js" (node's debugger)
 fn js_script<'a>(words: impl IntoIterator<Item = &'a str>, is_bun: bool) -> String {
     let mut values = if is_bun { BUN_VALUES } else { NODE_VALUES };
-    let mut before = ""; // "x " once we've seen "bun x"
+    let mut before = ""; // "x " once we've seen "bun x", or "inspect " after "node inspect"
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         if !word.starts_with('-') {
@@ -216,6 +220,13 @@ fn js_script<'a>(words: impl IntoIterator<Item = &'a str>, is_bun: bool) -> Stri
                 "x" if is_bun && before.is_empty() => {
                     (values, before) = (BUN_X_VALUES, "x ");
                     continue;
+                }
+                "inspect" if !is_bun && before.is_empty() => {
+                    before = "inspect ";
+                    continue;
+                }
+                "add" if before == "x " => {
+                    return format!("x add {}", words.next().unwrap_or_default());
                 }
                 _ => return format!("{before}{word}"),
             }
@@ -230,10 +241,10 @@ fn js_script<'a>(words: impl IntoIterator<Item = &'a str>, is_bun: bool) -> Stri
             if value.is_none() {
                 words.next(); // step over it
             }
-        } else if before.is_empty() {
+        } else if before != "x " {
             let is_code = option.starts_with("-e") || option.starts_with("-p"); // also "-pe"
             if is_code || option == "--eval" || option == "--print" {
-                return "-e".to_string();
+                return format!("{before}-e");
             }
             if option == "--run" && !is_bun {
                 let name = value.or_else(|| words.next()).unwrap_or_default();
@@ -622,6 +633,22 @@ mod tests {
         assert_eq!(node("node --eval=secret() app.js"), "-e");
         assert_eq!(bun("bun -esecret() app.js"), "-e");
         assert_eq!(node("node --run build"), "--run build");
+
+        // The debugger isn't the script itself, so it gets its own name
+        assert_eq!(node("node inspect app.js"), "inspect app.js");
+        assert_eq!(node("node inspect --port=0 app.js"), "inspect app.js");
+        assert_eq!(node("node --title web inspect app.js"), "inspect app.js");
+        assert_eq!(node("node inspect -e secret()"), "inspect -e");
+        assert_eq!(node("node ./inspect app.js"), "./inspect");
+        assert_eq!(bun("bun inspect app.js"), "inspect");
+
+        let bunx = |line| script(r"C:\Users\me\.bun\bin\bunx.exe", line).unwrap();
+        assert_eq!(bunx("bunx --bun cowsay hi"), "x cowsay");
+        assert_eq!(bunx("bunx -p @angular/cli ng new"), "x ng");
+        assert_eq!(bunx("bunx"), "x no script");
+        // How bunx downloads a package: trusting one must not trust them all
+        let line = "bunx.exe add cowsay@latest --no-summary";
+        assert_eq!(bunx(line), "x add cowsay@latest");
     }
 
     #[test]
