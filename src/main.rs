@@ -432,8 +432,11 @@ mod tests {
         assert!(is_unknown("unknown 443")); // Windows can leave out the [ ]
         assert!(!is_unknown("unknown [/opt/unknown] 443")); // a program with that name
         assert!(!is_unknown("svchost.exe (BITS) [hidden] 80"));
-        // Python, but Windows wouldn't say which script
+        // Python, but the system wouldn't say which script
         assert!(is_unknown("python.exe (unknown script) [Python] 443"));
+        assert!(is_unknown(
+            "python3.14 (unknown script) [/usr/bin/python3.14] 443"
+        ));
         assert!(!is_unknown("python.exe (backup.py) [Python] 443"));
         assert!(!is_unknown(
             r"a.exe [NotSigned: c:\b (unknown script) [1]\a.exe] 443"

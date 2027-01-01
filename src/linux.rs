@@ -184,6 +184,10 @@ fn program(pid: u32) -> String {
 // with a zero byte after each word, and "folder" is where it's running.
 // A program can rewrite this line, so it's a good label but not proof like the path in [ ].
 fn script_path(line: &str, folder: &Path) -> String {
+    if line.trim_matches('\0').is_empty() {
+        // Linux wouldn't say, or the program blanked it. main.rs never trusts this one
+        return "unknown script".to_string();
+    }
     let words = line.split_terminator('\0').skip(1); // skip "python3" itself
     python_script(words, |script| {
         // "components" tidies up "./backup.py"
@@ -345,6 +349,8 @@ mod tests {
         assert_eq!(read("python3 -um ulauncher"), "-m ulauncher");
         assert_eq!(read("python3 -c print(1)"), "-c");
         assert_eq!(read("python3"), "no script");
+        assert_eq!(read(""), "unknown script");
+        assert_eq!(read("  "), "unknown script"); // blanked: only zero bytes are left
         assert_eq!(
             read("python3 start.py log.txt /opt/b.py"),
             "/home/me/start.py > /opt/b.py"
