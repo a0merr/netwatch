@@ -6,7 +6,7 @@
 ![Linux](https://img.shields.io/badge/linux-systemd-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A small network monitor for Windows and Linux desktops. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 1,000 lines of Rust, plus tests.
+A small network monitor for Windows and Linux desktops. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 1,100 lines of Rust, plus tests.
 
 On Linux it pairs well with [secstatus](https://github.com/a0merr/secstatus). secstatus sees each connection the moment it opens, but goes by the program's name. netwatch checks where the program's file is, so a fake `curl` in `/tmp` stands out.
 
