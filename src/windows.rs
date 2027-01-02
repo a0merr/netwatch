@@ -200,6 +200,35 @@ const BUN_VALUES: &[&str] = &[
     "--user-agent",
 ];
 const BUN_X_VALUES: &[&str] = &["-p", "--package"];
+#[rustfmt::skip]
+const BUN_ADD_VALUES: &[&str] = &[
+    "--backend", "--ca", "--cache-dir", "--cafile", "--concurrent-scripts", "--cpu", "--cwd",
+    "--filter", "--linker", "--minimum-release-age", "--network-concurrency", "--omit", "--os",
+    "--registry",
+];
+
+// The packages "bun add" was asked for, each with a space before it:
+//   -d zod left-pad               -> " zod left-pad"
+//   https://me:password@x.com/a   -> " https://x.com/a"
+fn packages<'a>(mut words: impl Iterator<Item = &'a str>) -> String {
+    let mut found = String::new();
+    while let Some(word) = words.next() {
+        if word.starts_with('-') {
+            if BUN_ADD_VALUES.contains(&word) {
+                words.next(); // step over its value
+            }
+        } else if let Some((kind, link)) = word.split_once("://") {
+            // Leave out what can hold a password: before the @, and after the ?
+            let link = link.split('?').next().unwrap_or_default();
+            let (host, path) = link.split_once('/').unwrap_or((link, ""));
+            let host = host.rsplit('@').next().unwrap_or_default();
+            found += &format!(" {kind}://{host}/{path}");
+        } else {
+            found += &format!(" {word}");
+        }
+    }
+    found
+}
 
 // The same as python_script, for node and bun:
 //   server.js --port 80  -> "server.js"
@@ -207,17 +236,22 @@ const BUN_X_VALUES: &[&str] = &["-p", "--package"];
 //   --run build          -> "--run build" (node runs "build" from package.json)
 //   run worker.ts        -> "worker.ts" (bun only)
 //   x cowsay             -> "x cowsay" (bun only)
+//   add zod              -> "add zod" (bun only)
 //   x add cowsay@latest  -> "x add cowsay@latest" (how bunx downloads it)
 //   inspect app.js       -> "inspect app.js" (node's debugger)
 fn js_script<'a>(words: impl IntoIterator<Item = &'a str>, is_bun: bool) -> String {
     let mut values = if is_bun { BUN_VALUES } else { NODE_VALUES };
+    let mut commands = is_bun; // can the next word be one of bun's own commands?
     let mut before = ""; // "x " once we've seen "bun x", or "inspect " after "node inspect"
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         if !word.starts_with('-') {
             match word {
-                "run" if is_bun && before.is_empty() => continue, // the same as without "run"
-                "x" if is_bun && before.is_empty() => {
+                "run" if commands && before.is_empty() => {
+                    commands = false; // "bun run add" is a script called "add"
+                    continue;
+                }
+                "x" if commands && before.is_empty() => {
                     (values, before) = (BUN_X_VALUES, "x ");
                     continue;
                 }
@@ -225,8 +259,10 @@ fn js_script<'a>(words: impl IntoIterator<Item = &'a str>, is_bun: bool) -> Stri
                     before = "inspect ";
                     continue;
                 }
-                "add" if before == "x " => {
-                    return format!("x add {}", words.next().unwrap_or_default());
+                "add" if commands => return format!("{before}add{}", packages(words)),
+                "a" if commands && before.is_empty() => return format!("add{}", packages(words)),
+                "install" | "i" if commands && before.is_empty() => {
+                    return format!("install{}", packages(words));
                 }
                 _ => return format!("{before}{word}"),
             }
@@ -649,6 +685,22 @@ mod tests {
         // How bunx downloads a package: trusting one must not trust them all
         let line = "bunx.exe add cowsay@latest --no-summary";
         assert_eq!(bunx(line), "x add cowsay@latest");
+
+        // The same goes for adding one to a project
+        assert_eq!(bun("bun add -d --cwd web zod left-pad"), "add zod left-pad");
+        assert_eq!(bun("bun a --registry=http://x zod"), "add zod");
+        assert_eq!(bun("bun add --registry http://me:secret@x zod"), "add zod");
+        assert_eq!(bun("bun i zod"), "install zod");
+        assert_eq!(bunx("bunx i zod"), "x i"); // a package called "i"
+        assert_eq!(bun("bun install --production"), "install");
+        // After "run" it's a script from package.json, and what follows is up to that script
+        assert_eq!(bun("bun run add secret"), "add");
+        assert_eq!(bun("bun run x secret"), "x");
+        // A link can hold a password
+        let line = "bun add https://me:secret@x.com/a.tgz?key=secret";
+        assert_eq!(bun(line), "add https://x.com/a.tgz");
+        let line = "bun add a@git+https://secret@x.com/me/a#v1";
+        assert_eq!(bun(line), "add a@git+https://x.com/me/a#v1");
     }
 
     #[test]
