@@ -8,9 +8,13 @@
 
 A small network monitor for Windows and Linux desktops. It learns which programs normally use the network, then alerts you when a new one connects out or something connects in. About 1,100 lines of Rust, plus tests.
 
+![netwatch on Windows. The real Chrome is on the trusted list as Google LLC. A fake chrome.exe connects from a downloads folder, and netwatch reports it as not signed.](docs/demo-windows.gif)
+
+*On Windows: the fake is a tiny unsigned program named `chrome.exe`.*
+
 ![netwatch in two terminal panes. It learns the real curl, then reports a copy running from /tmp and a Python script it hasn't seen. The script is approved, and the copy is left waiting.](docs/demo.gif)
 
-*Recorded on Ubuntu. The fake is only a copy of the real `curl`, run from `/tmp`.*
+*On Ubuntu: the fake is only a copy of the real `curl`, run from `/tmp`.*
 
 On Linux it pairs well with [secstatus](https://github.com/a0merr/secstatus). secstatus sees each connection the moment it opens, but goes by the program's name. netwatch checks where the program's file is, so a fake `curl` in `/tmp` stands out.
 
